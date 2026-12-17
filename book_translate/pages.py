@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import html
+import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -37,8 +40,63 @@ def has_text_layer(pdf: Path) -> bool:
     return len(out.stdout.split()) > 20
 
 
-def run(pdf: Path, pages_dir: Path, dpi: int = DPI, spreads: str = "auto") -> list[str]:
-    """Растеризовать PDF и разложить страницы; существующие файлы не перезаписываются."""
+WORD_TAG = re.compile(
+    r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>'
+)
+
+
+def page_words(pdf: Path, number: int, scale: float) -> list[dict]:
+    """Слова текстового слоя одной страницы PDF с рамками в пикселях картинки страницы."""
+    out = tools.run_tool(
+        [
+            "pdftotext",
+            "-bbox-layout",
+            "-f",
+            str(number),
+            "-l",
+            str(number),
+            str(Path(pdf).resolve()),
+            "-",
+        ],
+        text=True,
+    )
+    return [
+        {
+            "t": html.unescape(m[4]),
+            "x0": int(float(m[0]) * scale),
+            "y0": int(float(m[1]) * scale),
+            "x1": int(float(m[2]) * scale) + 1,
+            "y1": int(float(m[3]) * scale) + 1,
+        }
+        for m in WORD_TAG.findall(out.stdout)
+        if html.unescape(m[4]).strip()
+    ]
+
+
+def split_words(words: list[dict], parts: list[tuple[str, Image.Image]]) -> dict[str, list[dict]]:
+    if len(parts) == 1:
+        return {parts[0][0]: words}
+    half = parts[0][1].width
+    left = [w for w in words if (w["x0"] + w["x1"]) / 2 < half]
+    right = [
+        {**w, "x0": w["x0"] - half, "x1": w["x1"] - half}
+        for w in words
+        if (w["x0"] + w["x1"]) / 2 >= half
+    ]
+    return {"a": left, "b": right}
+
+
+def run(
+    pdf: Path, pages_dir: Path, dpi: int = DPI, spreads: str = "auto", text_dir: Path | None = None
+) -> list[str]:
+    """Растеризовать PDF и разложить страницы; существующие файлы не перезаписываются.
+
+    Если задан `text_dir`, туда пишутся слова каждой страницы с текстовым слоем вместе с рамками
+    (`<page>.json`): раскладка берёт места строк из них, а не угадывает по чернилам. Страница без
+    слов в слое файла не получает и раскладывается по чернилам.
+    """
+    if text_dir is not None:
+        text_dir.mkdir(parents=True, exist_ok=True)
     pages_dir.mkdir(parents=True, exist_ok=True)
     made = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -47,7 +105,15 @@ def run(pdf: Path, pages_dir: Path, dpi: int = DPI, spreads: str = "auto") -> li
         )
         for path in sorted(Path(tmp).glob("p-*.png")):
             number = int(path.stem.split("-")[-1])
-            for suffix, part in split(Image.open(path).convert("RGB"), spreads):
+            parts = split(Image.open(path).convert("RGB"), spreads)
+            if text_dir is not None:
+                words = split_words(page_words(pdf, number, dpi / 72), parts)
+                for suffix, _ in parts:
+                    if any(any(c.isalpha() for c in w["t"]) for w in words[suffix]):
+                        (text_dir / f"p-{number:03d}{suffix}.json").write_text(
+                            json.dumps(words[suffix], ensure_ascii=False), encoding="utf-8"
+                        )
+            for suffix, part in parts:
                 target = pages_dir / f"p-{number:03d}{suffix}.jpg"
                 if target.exists():
                     continue

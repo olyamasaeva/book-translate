@@ -307,3 +307,176 @@ def test_читалка_делит_длинное_сомнение_без_зав
     word = "a" + " " * 50000 + "b"
     assert reader.ALTERNATIVES.split(word) == [word]
     assert reader.doubt_spans(["a b"], [{"word": word}], ["tip"]) == [[]]
+
+
+def spaced_text_page(word_gap, column_gap=None):
+    from PIL import ImageDraw
+
+    letter_w, letter_h, letter_gap, pitch = 8, 12, 3, 40
+    page = Image.new("L", (900, 400), 245)
+    draw = ImageDraw.Draw(page)
+    columns = [(40, 420)] if column_gap is None else [(40, 400), (400 + column_gap, 860)]
+    for left, right in columns:
+        for row in range(6):
+            x, y = left, 40 + row * pitch
+            while x + 4 * (letter_w + letter_gap) < right:
+                for _ in range(4):
+                    draw.rectangle([x, y, x + letter_w, y + letter_h], fill=20)
+                    x += letter_w + letter_gap
+                x += word_gap
+    return page
+
+
+@pytest.mark.contract("BT-11.1")
+def test_набор_с_разгонкой_склеивается_в_абзац():
+    """Given строки с пробелом в две высоты буквы и шагом в три, When ищем блоки, Then один блок абзаца."""
+    from book_translate import layout
+
+    blocks, _ = layout.text_blocks(spaced_text_page(word_gap=24))
+    assert len(blocks) == 1
+    assert blocks[0]["rows"] == 6
+
+
+@pytest.mark.contract("BT-11.1")
+def test_разгонка_не_склеивает_колонки():
+    """Given две колонки с просветом в пять высот буквы, When ищем блоки, Then две колонки — два блока."""
+    from book_translate import layout
+
+    blocks, _ = layout.text_blocks(spaced_text_page(word_gap=24, column_gap=60))
+    assert len(blocks) == 2
+
+
+def layer_word(t, x0, y0, c=96.0, w=None, h=20):
+    return {"t": t, "x0": x0, "y0": y0, "x1": x0 + (w or 12 * len(t)), "y1": y0 + h, "c": c}
+
+
+@pytest.mark.contract("BT-13.2")
+def test_слои_pdf_строки_и_колонки():
+    """Given две колонки по две строки, When строим блоки из слов слоя, Then два блока по две строки."""
+    from book_translate import layout
+
+    words = []
+    for left in (40, 400):
+        for row in range(2):
+            words += [
+                layer_word("alpha", left, 100 + 26 * row),
+                layer_word("beta", left + 80, 100 + 26 * row),
+            ]
+    blocks = layout.pdf_blocks(words)
+    assert len(blocks) == 2
+    assert [b["rows"] for b in blocks] == [2, 2]
+    assert all(b["from_pdf"] for b in blocks)
+
+
+@pytest.mark.contract("BT-13.2")
+def test_слой_pdf_шумный_блок_отбрасывается():
+    """Given блок, где большинство слов не из оригинала, When строим блоки, Then блока нет."""
+    from book_translate import layout
+
+    words = [
+        layer_word("Waést", 40, 100, c=30.0),
+        layer_word("ONE", 110, 100, c=30.0),
+        layer_word("Heads", 160, 100),
+    ]
+    assert layout.pdf_blocks(words) == []
+
+
+@pytest.mark.contract("BT-13.1")
+def test_слова_разворота_делятся_по_половинам():
+    """Given слова на обеих половинах разворота, When делим, Then у правой координаты сдвинуты."""
+    left = Image.new("RGB", (100, 140))
+    parts = [("a", left), ("b", Image.new("RGB", (100, 140)))]
+    words = [
+        {"t": "one", "x0": 10, "y0": 5, "x1": 30, "y1": 15},
+        {"t": "two", "x0": 120, "y0": 5, "x1": 150, "y1": 15},
+    ]
+    split = pages.split_words(words, parts)
+    assert [w["t"] for w in split["a"]] == ["one"]
+    assert split["b"] == [{"t": "two", "x0": 20, "y0": 5, "x1": 50, "y1": 15}]
+
+
+def region(text, x0):
+    return ([x0, 0, x0 + 100, 100], {"text": text})
+
+
+@pytest.mark.contract("BT-12.2")
+def test_абзацы_по_своим_местам():
+    """Given вступление в двух колонках и шаги под рисунком, When раскладываем перевод, Then шаг в своей области."""
+    t = {
+        "source": "Drawing a figure can be difficult when you do not know where to begin with it\n\n"
+        "1 Draw a vertical line of the desired length\n\n2 Divide the line evenly into five sections",
+        "translation": "Вступление.\n\n1 Проведи линию.\n\n2 Раздели линию.",
+    }
+    regions = [
+        region("Drawing a figure can be difficult", 0),
+        region("when you do not know where to begin with it", 100),
+        region("Divide the line evenly into five sections", 200),
+        region("Draw a vertical line of the desired length", 300),
+    ]
+    items = inplace.body_items(t["translation"])
+    segments, region_seg = inplace.paragraph_segments(t, items, regions)
+    assert region_seg[0] == region_seg[1]
+    assert segments[region_seg[3]] == [("p", "1 Проведи линию.")]
+    assert segments[region_seg[2]] == [("p", "2 Раздели линию.")]
+
+
+@pytest.mark.contract("BT-12.2")
+def test_абзацы_по_местам_только_при_надёжном_чтении():
+    """Given области с OCR-кашей, When раскладываем перевод, Then общий поток (None)."""
+    t = {
+        "source": "First paragraph here\n\nSecond paragraph there",
+        "translation": "Первый.\n\nВторой.",
+    }
+    regions = [region("Fiwst pqragr4ph hcre", 0), region("Sec0nd paragrph thcre", 100)]
+    assert inplace.paragraph_segments(t, inplace.body_items(t["translation"]), regions) is None
+
+
+@pytest.mark.contract("BT-12.4")
+@pytest.mark.parametrize(
+    "head, found",
+    [("DRAWING WOMEN CHAPTER I", True), ("Kylä – Nimi", True), ("Ordinary first sentence", False)],
+)
+def test_колонтитул_заглавными(head, found):
+    t = {"source": f"{head}\n\nBody text goes here.", "translation": "Колонтитул\n\nТекст."}
+    assert bool(inplace.running_head(t)) is found
+
+
+@pytest.mark.contract("BT-12.2")
+def test_одинаковые_абзацы_идут_по_своим_местам():
+    """Given два абзаца с одинаковым переводом, When раскладываем, Then каждый в своей области."""
+    t = {
+        "source": "Hold the pencil loosely and draw the long line\n\nTurn the sheet and repeat the very same drawing",
+        "translation": "Повтори.\n\nПовтори.",
+    }
+    regions = [
+        region("Hold the pencil loosely and draw the long line", 0),
+        region("Turn the sheet and repeat the very same drawing", 100),
+    ]
+    segments, region_seg = inplace.paragraph_segments(
+        t, inplace.body_items(t["translation"]), regions
+    )
+    assert segments[region_seg[0]] == [("p", "Повтори.")]
+    assert segments[region_seg[1]] == [("p", "Повтори.")]
+
+
+@pytest.mark.contract("BT-13.2")
+def test_блок_чернил_частично_под_слоем_читается():
+    """Given блок чернил, лишь верх которого под словами слоя, When отбираем блоки, Then его читает tesseract."""
+    from book_translate import layout
+
+    ink = {"x0": 0, "y0": 0, "x1": 200, "y1": 200}
+    layer = [{"x0": 0, "y0": 0, "x1": 200, "y1": 30, "h": 20}]
+    assert not layout.covered_by(ink, layer)
+    assert layout.covered_by({"x0": 10, "y0": 5, "x1": 190, "y1": 25}, layer)
+
+
+@pytest.mark.contract("BT-13.2")
+def test_подписи_null_не_ломают_раскладку(tmp_path, monkeypatch):
+    """Given перевод с captions: null, When берём слова оригинала, Then без ошибки."""
+    from book_translate import layout
+
+    (tmp_path / "p-001.json").write_text(
+        '{"source": "Alpha beta", "translation": "А", "captions": null}', encoding="utf-8"
+    )
+    monkeypatch.setattr(layout, "TRANSLATION", str(tmp_path))
+    assert layout.source_tokens("p-001") == {"alpha", "beta"}

@@ -108,9 +108,11 @@ different case:
   language or settings they were made with. Delete `layout/` after replacing scans or
   changing `ocr_lang`.
 - **One book per process.** Module state is set per book with `configure()`.
-- **Wide letter spacing** in some books printed before 1920 breaks block detection: lines
-  are split into single words and only partly covered. Typeset such pages from scratch
-  with `retypeset_ranges`.
+- **Verse inside prose.** Wide word spacing and loose leading of old books are measured on
+  each page, but a page where a centred verse quote sits inside prose is still laid out
+  poorly. Typeset such pages from scratch with `retypeset_ranges`.
+- **Hand-lettered labels** on drawings are often misread both by the PDF text layer and by
+  Tesseract, and some of them stay untranslated.
 - **The CLI does not translate.** Pages are translated by Claude through the skill, by
   another model or by a person.
 
@@ -189,8 +191,12 @@ uv run book-translate reader    --book data/<book>/book.yaml [--force]   # offli
 uv run book-translate compress  finished.pdf          # downsample scans to 150 dpi → finished-compressed.pdf
 ```
 
-`pages` splits two-page spreads into `a` (left) and `b` (right) halves and reports whether
-the PDF has a text layer. `layout` is slow, a few seconds per page, and caches its
+`pages` splits two-page spreads into `a` (left) and `b` (right) halves. If the PDF has a
+text layer, it also saves every word with its box to `layout/pdftext/`, and `layout` takes
+line positions from there instead of guessing them from ink. Translate the pages before
+`layout`: words of the layer that do not occur in the original text are treated as OCR
+noise, and such spots (hand-lettered labels, for example) are read by Tesseract as usual.
+`layout` is slow, a few seconds per page, and caches its
 results in `layout/`. Use `inplace --pages` to rebuild only the pages you are fixing.
 An existing PDF is never overwritten unless you pass `--force`. The HTML that Chrome
 prints is kept in `<workdir>/build/`, and `check` reads it from there.

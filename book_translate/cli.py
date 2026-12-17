@@ -77,7 +77,7 @@ def dispatch(args: argparse.Namespace) -> None:
         if pages.has_text_layer(Path(args.pdf)):
             print("в PDF есть текстовый слой — текст можно брать оттуда")
         print(
-            f"страниц разложено: {len(pages.run(Path(args.pdf), book.pages, spreads=book.spreads))}"
+            f"страниц разложено: {len(pages.run(Path(args.pdf), book.pages, spreads=book.spreads, text_dir=book.pdftext))}"
         )
     elif args.step == "layout":
         from book_translate import layout

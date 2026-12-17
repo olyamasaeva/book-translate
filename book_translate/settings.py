@@ -79,6 +79,10 @@ class Book:
         return self.workdir / "layout" / "blocks"
 
     @property
+    def pdftext(self) -> Path:
+        return self.workdir / "layout" / "pdftext"
+
+    @property
     def rotated(self) -> Path:
         return self.workdir / "layout" / "rotated"
 

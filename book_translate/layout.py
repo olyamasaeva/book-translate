@@ -8,20 +8,23 @@ tesseract читает текст пятнами, а вырезку — чист
 
 import json
 import os
+import re
+from itertools import pairwise
 import tempfile
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
-from book_translate import tools
+from book_translate import page_json, tools
 
-PAGES = BLOCKS = TESS = OCR_LANG = None
+PAGES = BLOCKS = TESS = OCR_LANG = PDFTEXT = TRANSLATION = None
 TESS_ENV = {}
 
 
 def configure(book):
-    global PAGES, BLOCKS, TESS, TESS_ENV, OCR_LANG
+    global PAGES, BLOCKS, TESS, TESS_ENV, OCR_LANG, PDFTEXT, TRANSLATION
     PAGES, BLOCKS, OCR_LANG = str(book.pages), str(book.blocks), book.ocr_lang
+    PDFTEXT, TRANSLATION = str(book.pdftext), str(book.translation)
     TESS, TESS_ENV = book.tesseract_cmd(1)
 
 
@@ -45,6 +48,14 @@ BIG_CHAR_FILL = 0.25
 BIG_MIN_LETTERS = 3
 JOIN_X = 1.3
 JOIN_Y = 1.7
+JOIN_CAP = 3.0
+WORD_GAP_MIN = 0.3
+WORD_GAP_MAX = 5.0
+WORD_GAP_QUANTILE = 0.9
+WORD_GAP_SLACK = 1.5
+LINE_PITCH_MAX = 4.0
+MIN_GAPS = 10
+MIN_LINE_STEPS = 3
 
 
 def ink_and_photo(g):
@@ -69,6 +80,35 @@ def rows_in(mask):
     edges = np.flatnonzero(np.diff(np.concatenate([[0], prof.astype(int), [0]])))
     starts, ends = edges[::2], edges[1::2]
     return list(zip(starts, ends))
+
+
+def join_size(chars, ch):
+    """Окно склейки букв в блоки: высота и ширина в пикселях.
+
+    По умолчанию — от высоты буквы. Набор с разгонкой (широкие пробелы и большой интерлиньяж, книги до 1920-х)
+    так рвётся на отдельные слова, поэтому окно растёт до межстрочного шага и межсловного пробела, измеренных
+    на самой странице, но не больше `JOIN_CAP` высот буквы, чтобы не склеивать колонки.
+    """
+    height, width = max(1, int(JOIN_Y * ch)), max(1, int(JOIN_X * ch))
+    rows = [(a, b) for a, b in rows_in(chars) if b - a >= 0.5 * ch]
+    centers = [(a + b) / 2 for a, b in rows]
+    steps = [d for d in np.diff(centers) if d <= LINE_PITCH_MAX * ch]
+    gaps = []
+    for a, b in rows:
+        cols = rows_in(chars[a:b].T)
+        gaps += [
+            c - e
+            for (_, e), (c, _) in pairwise(cols)
+            if WORD_GAP_MIN * ch <= c - e <= WORD_GAP_MAX * ch
+        ]
+    cap = int(JOIN_CAP * ch)
+    if len(steps) >= MIN_LINE_STEPS:
+        height = max(height, min(cap, int(float(np.median(steps)) - ch) + 2))
+    if len(gaps) >= MIN_GAPS:
+        width = max(
+            width, min(cap, int(WORD_GAP_SLACK * float(np.quantile(gaps, WORD_GAP_QUANTILE))) + 1)
+        )
+    return height, width
 
 
 def text_blocks(im):
@@ -98,9 +138,7 @@ def text_blocks(im):
         chars[sl[k]] = True
         cy, cx = (sl[k][0].start + sl[k][0].stop) // 2, (sl[k][1].start + sl[k][1].stop) // 2
         shape_of[cy, cx] = hs[k] / max(1, ws[k])
-    joined = ndi.binary_dilation(
-        chars, structure=np.ones((max(1, int(JOIN_Y * ch)), max(1, int(JOIN_X * ch))))
-    )
+    joined = ndi.binary_dilation(chars, structure=np.ones(join_size(chars, ch)))
     blab, bn = ndi.label(joined)
     blocks = []
     for k, s in enumerate(ndi.find_objects(blab), 1):
@@ -213,6 +251,149 @@ def big_text_blocks(hs, ws, fill, area, sl, ch, shape, small_blocks):
     return out
 
 
+PDF_LINE_DY = 0.5
+PDF_LINE_GAP = 2.0
+PDF_BLOCK_GAP = 1.0
+PDF_LETTER_SHARE = 0.6
+PDF_WORD_TRIM = 0.0
+PDF_CONF_KNOWN = 96.0
+PDF_CONF_UNKNOWN = 30.0
+PDF_KNOWN_SHARE = 0.5
+PDF_OVERLAP = 0.8
+PDF_PAD_LINES = 0.5
+TOKEN = re.compile(r"[^\W\d_]{2,}")
+
+
+def source_tokens(pid):
+    path = os.path.join(TRANSLATION, pid + ".json")
+    if not os.path.exists(path):
+        return None
+    t = page_json.read(path)
+    parts = [t.get("source") or ""]
+    parts += [c.get("source") or "" for c in t["captions"]]
+    return {m.lower() for m in TOKEN.findall(" ".join(parts))}
+
+
+def pdf_words(pid):
+    path = os.path.join(PDFTEXT, pid + ".json")
+    if not os.path.exists(path):
+        return None
+    known = source_tokens(pid)
+    out = []
+    for w in json.load(open(path, encoding="utf-8")):
+        tokens = [m.lower() for m in TOKEN.findall(w["t"])]
+        ok = known is None or (tokens and all(tok in known for tok in tokens))
+        trim = int(PDF_WORD_TRIM * (w["y1"] - w["y0"]))
+        out.append(
+            {
+                **w,
+                "y0": w["y0"] + trim,
+                "y1": w["y1"] - trim,
+                "c": PDF_CONF_KNOWN if ok else PDF_CONF_UNKNOWN,
+            }
+        )
+    return out
+
+
+def pdf_lines(words):
+    lines = []
+    for w in sorted(words, key=lambda w: (w["y0"] + w["y1"]) / 2):
+        h = w["y1"] - w["y0"]
+        cy = (w["y0"] + w["y1"]) / 2
+        host = next(
+            (
+                ln
+                for ln in lines
+                if abs(ln["cy"] - cy) < PDF_LINE_DY * max(h, ln["h"])
+                and any(
+                    max(o["x0"] - w["x1"], w["x0"] - o["x1"]) <= PDF_LINE_GAP * max(h, ln["h"])
+                    for o in ln["words"]
+                )
+            ),
+            None,
+        )
+        if host is None:
+            lines.append({"cy": cy, "h": h, "words": [w]})
+        else:
+            host["words"].append(w)
+    for ln in lines:
+        ws = ln["words"]
+        ln.update(
+            x0=min(w["x0"] for w in ws),
+            x1=max(w["x1"] for w in ws),
+            y0=min(w["y0"] for w in ws),
+            y1=max(w["y1"] for w in ws),
+            h=float(np.median([w["y1"] - w["y0"] for w in ws])),
+        )
+    return sorted(lines, key=lambda ln: (ln["y0"], ln["x0"]))
+
+
+def pdf_blocks(words):
+    """Блоки из текстового слоя PDF: слова — в строки по высоте и зазору, строки — в блоки по колонке."""
+    blocks = []
+    for ln in pdf_lines(words):
+        host = next(
+            (
+                b
+                for b in blocks
+                if 0
+                <= ln["y0"] - b["lines"][-1]["y1"]
+                <= PDF_BLOCK_GAP * max(ln["h"], b["lines"][-1]["h"])
+                and min(ln["x1"], b["x1"]) > max(ln["x0"], b["x0"])
+                and abs(ln["h"] - b["lines"][-1]["h"]) <= 0.35 * max(ln["h"], b["lines"][-1]["h"])
+            ),
+            None,
+        )
+        if host is None:
+            blocks.append({"lines": [ln], "x0": ln["x0"], "x1": ln["x1"]})
+        else:
+            host["lines"].append(ln)
+            host["x0"], host["x1"] = min(host["x0"], ln["x0"]), max(host["x1"], ln["x1"])
+    out = []
+    for b in blocks:
+        ws = [w for ln in b["lines"] for w in ln["words"]]
+        text = " ".join(w["t"] for w in ws)
+        letters_n = sum(ch.isalpha() for ch in text)
+        if letters_n < BLOCK_MIN_CHARS or letters_n < PDF_LETTER_SHARE * len(text.replace(" ", "")):
+            continue
+        if sum(w["c"] >= PDF_CONF_KNOWN for w in ws) < PDF_KNOWN_SHARE * len(ws):
+            continue
+        h = float(np.median([ln["h"] for ln in b["lines"]]))
+        centers = [(ln["y0"] + ln["y1"]) / 2 for ln in b["lines"]]
+        out.append(
+            {
+                "x0": int(b["x0"]),
+                "y0": int(min(ln["y0"] for ln in b["lines"])),
+                "x1": int(b["x1"]),
+                "y1": int(max(ln["y1"] for ln in b["lines"])),
+                "rows": len(b["lines"]),
+                "h": h,
+                "pitch": float(np.median(np.diff(centers))) if len(centers) > 1 else 1.6 * h,
+                "chars": letters_n,
+                "rotated": False,
+                "words": ws,
+                "text": text,
+                "from_pdf": True,
+            }
+        )
+    return out
+
+
+def covered_by(b, others):
+    """Блок чернил почти целиком лежит под блоками текстового слоя PDF; остальные читает tesseract."""
+    w, h = b["x1"] - b["x0"], b["y1"] - b["y0"]
+    if w <= 0 or h <= 0:
+        return True
+    under = np.zeros((h, w), bool)
+    for o in others:
+        pad = int(PDF_PAD_LINES * o["h"])
+        x0, x1 = max(0, o["x0"] - pad - b["x0"]), min(w, o["x1"] + pad - b["x0"])
+        y0, y1 = max(0, o["y0"] - pad - b["y0"]), min(h, o["y1"] + pad - b["y0"])
+        if x0 < x1 and y0 < y1:
+            under[y0:y1, x0:x1] = True
+    return bool(under.mean() >= PDF_OVERLAP)
+
+
 def read_block(im, b):
     import csv
     import io
@@ -265,7 +446,11 @@ def page_blocks(pid):
         return json.load(open(out, encoding="utf-8"))
     im = Image.open(os.path.join(PAGES, pid + ".jpg")).convert("RGB")
     blocks, _ = text_blocks(im)
-    for b in blocks:
+    words = pdf_words(pid)
+    if words is not None:
+        from_pdf = pdf_blocks(words)
+        blocks = from_pdf + [b for b in blocks if not covered_by(b, from_pdf)]
+    for b in [b for b in blocks if not b.get("from_pdf")]:
         b["words"] = (
             read_block(im, b) if b["chars"] >= 4 or (b["x1"] - b["x0"]) >= 2 * b["h"] else []
         )

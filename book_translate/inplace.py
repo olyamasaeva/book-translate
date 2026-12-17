@@ -141,7 +141,9 @@ def retypeset_html(t):
 
 
 def without_source_glosses(s):
-    s = re.sub(r"\s*\((?![^)]*[" + TARGET_LETTERS + r"])[" + SOURCE_UPPER + r"][^)]*\)", "", s)
+    s = re.sub(
+        r"(?<![.!?…\s])\s*\((?![^)]*[" + TARGET_LETTERS + r"])[" + SOURCE_UPPER + r"][^)]*\)", "", s
+    )
     return s
 
 
@@ -404,6 +406,16 @@ def quotes(t):
     )
 
 
+HEAD_CAPITALS = 0.8
+
+
+def capitals(text):
+    letters_ = [c for c in text if c.isalpha()]
+    return len(letters_) >= 4 and sum(c.isupper() for c in letters_) >= HEAD_CAPITALS * len(
+        letters_
+    )
+
+
 def running_head(t):
     source = [p.strip() for p in re.split(r"\n\s*\n", t.get("source") or "") if p.strip()]
     translation = [
@@ -420,7 +432,7 @@ def running_head(t):
         and len(head_translation) <= 120
         and not head_source.startswith("#")
         and not head_translation.startswith("#")
-        and re.search(r"\s[–-]\s", head_source) is not None
+        and (re.search(r"\s[–-]\s", head_source) is not None or capitals(head_source))
     )
     return (
         [{"source": head_source, "translation": head_translation, "running": True}]
@@ -677,6 +689,7 @@ def match(blocks, targets):
 
 QUOTE_LINE_CONTAINMENT = 0.5
 CAPTION_BODY_SHARE = 0.8
+PDF_OWN_SHARE = 0.5
 PAIR_CONTAINMENT = 0.3
 
 
@@ -724,6 +737,11 @@ def photo_masks(pid, im, grid, blocks=()):
     dark = load_mask(pid, "photo", grid)
     colour = colour_mask(im, grid)
     for b in blocks:
+        if b.get("from_pdf"):
+            box = [b["x0"], b["y0"], b["x1"], b["y1"]]
+            dark[cells(box)] = False
+            colour[cells(box)] = False
+            continue
         for w in b.get("words", []):
             if w["c"] >= TEXT_WORD_CONF and len(letters(w["t"])) >= TEXT_WORD_LETTERS:
                 dark[cells([w["x0"], w["y0"], w["x1"], w["y1"]])] = False
@@ -809,15 +827,147 @@ def paper_color(im, box, pad):
     return "#%02x%02x%02x" % tuple(int(statistics.median(p[k] for p in ring)) for k in range(3))
 
 
+ANCHOR = "#\u2693 "
+
+
 def body_items(translation):
     items = []
     for block in re.split(r"\n\s*\n", translation.strip()):
         for ln in block.strip().split("\n"):
-            if ln.startswith("#"):
+            if ln.startswith(ANCHOR):
+                items.append(("a", html.escape(ln[len(ANCHOR) :].strip())))
+            elif ln.startswith("#"):
                 items.append(("h", html.escape(ln.lstrip("#").strip())))
             elif ln.strip() and not re.fullmatch(r"-{3,}", ln.strip()):
                 items.append(("p", html.escape(ln.strip())))
     return items
+
+
+PARA_SHARE = 0.5
+PARA_SURE = 0.8
+
+
+def paragraphs(text):
+    return [p.strip() for p in re.split(r"\n\s*\n", (text or "").strip()) if p.strip()]
+
+
+def paragraph_segments(t, items, regions):
+    """Абзацы перевода по своим местам (BT-12.2).
+
+    Если в оригинале и переводе абзацев поровну, абзац ставится в те области, где стоит его оригинал:
+    области с общими абзацами текут одной группой, остальные не делят текст между собой. Так шаги под
+    рисунками не перемешиваются с основным текстом. Нужно надёжное чтение областей (текстовый слой PDF):
+    каждая область должна почти целиком входить в какой-то абзац. Иначе — общий поток `flow_segments`.
+    """
+    src, dst = (
+        paragraphs(t.get("source") or t.get("fi")),
+        paragraphs(t.get("translation") or t.get("ru")),
+    )
+    if not regions or len(src) != len(dst) or len(src) < 2:
+        return None
+    if any(max(containment(b["text"], p) for p in src) < PARA_SURE for _, b in regions):
+        return None
+    home = [
+        max(range(len(regions)), key=lambda k: containment(p, regions[k][1]["text"])) for p in src
+    ]
+    owned = [
+        {max(range(len(src)), key=lambda i: containment(b["text"], src[i]))}
+        | {
+            i
+            for i in range(len(src))
+            if home[i] == k and containment(src[i], b["text"]) >= PARA_SHARE
+        }
+        for k, (_, b) in enumerate(regions)
+    ]
+    if not all(owned):
+        return None
+    group = list(range(len(regions)))
+
+    def root(k):
+        while group[k] != k:
+            k = group[k]
+        return k
+
+    for a in range(len(regions)):
+        for b in range(a + 1, len(regions)):
+            if owned[a] & owned[b]:
+                group[root(b)] = root(a)
+    roots = sorted(
+        {root(k) for k in range(len(regions))},
+        key=lambda r: min(i for k in range(len(regions)) if root(k) == r for i in owned[k]),
+    )
+    seg_of_par = {}
+    for s_i, r in enumerate(roots):
+        for k in range(len(regions)):
+            if root(k) == r:
+                for i in owned[k]:
+                    seg_of_par.setdefault(i, s_i)
+    lines = [
+        [html.escape(ln.lstrip("#").strip()) for ln in p.split("\n") if ln.strip()] for p in dst
+    ]
+    segments = [[] for _ in roots]
+    current = None
+    pending = []
+    cursor = 0
+    for kind, text in items:
+        if kind == "a":
+            continue
+        i = next((j for j in range(cursor, len(dst)) if text in lines[j]), None)
+        if i is not None:
+            lines[i].remove(text)
+            cursor = i
+        if i is not None and i in seg_of_par:
+            current = seg_of_par[i]
+        if current is None:
+            pending.append((kind, text))
+            continue
+        segments[current] += pending + [(kind, text)]
+        pending = []
+    if current is None:
+        return None
+    segments[current] += pending
+    return segments, [roots.index(root(k)) for k in range(len(regions))]
+
+
+def flow_segments(items, regions, heads, W):
+    """Разбить поток текста по заголовкам, стоящим на своих местах (BT-12.1)."""
+    in_flow = {text for kind, text in items if kind == "a"}
+    anchored = [(box, text) for box, text in heads if text in in_flow]
+    plain = [(kind, text) for kind, text in items if kind != "a"]
+    order = reading_order(
+        [{"box": box, "region": k} for k, (box, _) in enumerate(regions)]
+        + [{"box": box, "head": text} for box, text in anchored],
+        W,
+    )
+    seen = [o["head"] for o in order if "head" in o]
+    names = {text for _, text in anchored}
+    if not anchored or seen != [text for kind, text in items if kind == "a" and text in names]:
+        return [plain], [0] * len(regions)
+    region_seg, s = {}, 0
+    for o in order:
+        if "head" in o:
+            s += 1
+        else:
+            region_seg[o["region"]] = s
+    segments = [[]]
+    for kind, text in items:
+        if kind == "a":
+            if text in names:
+                segments.append([])
+        else:
+            segments[-1].append((kind, text))
+    filled = sorted(set(region_seg.values()))
+    for i, seg in enumerate(segments):
+        if i in filled or not seg:
+            continue
+        before = [j for j in filled if j < i]
+        if before:
+            segments[before[-1]] = segments[before[-1]] + seg
+        else:
+            after = [j for j in filled if j > i]
+            segments[after[0]] = seg + segments[after[0]]
+        segments[i] = []
+    return segments, [region_seg[k] for k in range(len(regions))]
 
 
 def shrink_off_photo(photo, box, words, step=MASK_CELL, tolerance=PHOTO_TOLERANCE - 0.01):
@@ -1455,7 +1605,14 @@ def page_html(pid, folio=""):
         if not has_source_words(targets[i]["source"]):
             continue
         found = find_words(
-            data["blocks"], targets[i]["source"], across_blocks=bool(targets[i].get("heading"))
+            [
+                b
+                for b in data["blocks"]
+                if not b.get("from_pdf")
+                or containment(b["text"], targets[i]["source"]) >= PDF_OWN_SHARE
+            ],
+            targets[i]["source"],
+            across_blocks=bool(targets[i].get("heading")),
         )
         if found and any(
             inside_share(found["box"], b["box"]) > 0.5 for bs in placed.values() for b in bs
@@ -1507,18 +1664,26 @@ def page_html(pid, folio=""):
         c = targets[i]
         if c.get("heading"):
             translation = "\n".join(
-                line
+                ANCHOR + c["translation"]
+                if line.startswith("#") and line.lstrip("#").strip() == c["translation"]
+                else line
                 for line in translation.split("\n")
-                if not (line.startswith("#") and line.lstrip("#").strip() == c["translation"])
             )
         if c.get("quote") or c.get("running"):
             translation = translation.replace(c["translation"].split("\n")[0], "", 1)
             for extra in c["translation"].split("\n")[1:]:
                 translation = translation.replace(extra, "", 1)
     if t.get("kind") == "cover" and translation.strip():
-        legend.append({"translation": translation.strip(), "source": ""})
+        legend.append(
+            {
+                "translation": "\n".join(
+                    ln for ln in translation.split("\n") if not ln.startswith(ANCHOR)
+                ).strip(),
+                "source": "",
+            }
+        )
         body = []
-    if not translation.strip():
+    if not "\n".join(ln for ln in translation.split("\n") if not ln.startswith(ANCHOR)).strip():
         body = []
 
     def pad(b):
@@ -1530,6 +1695,9 @@ def page_html(pid, folio=""):
         return [max(0, x0 - p - side), max(0, y0 - p), min(W, x1 + p + side), min(H, y1 + p)]
 
     colour = colour_mask(im, grid)
+    for b in data["blocks"]:
+        if b.get("from_pdf"):
+            colour[cells([b["x0"], b["y0"], b["x1"], b["y1"]])] = False
 
     def safe(box, b):
         box = off_dark_photo(box, b)
@@ -1773,17 +1941,29 @@ def page_html(pid, folio=""):
             f'width:{(sp[2] - sp[0]) * mm:.2f}mm;height:{(sp[3] - sp[1]) * mm:.2f}mm;background:{paper_color(im, sp, 10)}"></div>'
         )
     body_font = statistics.median([b["wh"] for _, b in regions] or [18]) * mm * FONT_PER_WORD_HEIGHT
+    items = body_items(translation) if regions else []
+    anchored = paragraph_segments(t, items, regions)
+    segments, region_seg = anchored or flow_segments(
+        items,
+        regions,
+        [
+            (box, html.escape(c["translation"].lstrip("#").strip()))
+            for kind, box, _, c in shapes
+            if kind.startswith("head")
+        ],
+        W,
+    )
     for k, (box, b) in enumerate(regions):
         out.append(
             div(
                 "body",
                 box,
                 "",
-                f'--f:{body_font:.2f}mm;--h0:{b.get("h0", 0):.2f}mm" data-region="{k}',
+                f'--f:{body_font:.2f}mm;--h0:{b.get("h0", 0):.2f}mm" data-region="{k}" data-seg="{region_seg[k]}',
                 b=b,
             )
         )
-    items = json.dumps(body_items(translation) if regions else [], ensure_ascii=False)
+    items = json.dumps(segments if regions else [], ensure_ascii=False)
     orphans = json.dumps(
         [html.escape(without_source_glosses(c["translation"])) for c in legend], ensure_ascii=False
     )
@@ -1948,35 +2128,43 @@ function textFrom(items, from) {
 for (const page of document.querySelectorAll('.page[data-pid]')) {
   for (const el of page.querySelectorAll('.head')) fitLabel(el, page);
   for (const el of page.querySelectorAll('.cap')) fitLabel(el, page);
-  const items = JSON.parse(page.dataset.items);
+  const segs = JSON.parse(page.dataset.items);
   const regions = [...page.querySelectorAll('.body')].sort((a, b) => a.dataset.region - b.dataset.region);
-  if (items.length && regions.length) {
-    const total = items.reduce((s, [, t]) => s + t.split(' ').length, 0);
+  const groups = segs.map((items, s) => ({ items, regions: regions.filter(r => +r.dataset.seg === s),
+    total: items.reduce((n, [, t]) => n + t.split(' ').length, 0) })).filter(g => g.regions.length && g.total);
+  if (groups.length) {
+    const total = groups.reduce((n, g) => n + g.total, 0);
     const f0 = css(regions[0], '--f');
     const fill = f => {
-      let pos = 0;
-      for (const r of regions) {
-        r.style.fontSize = f + 'mm';
-        let lo = pos, hi = total;
-        while (lo < hi) { const m = Math.ceil((lo + hi) / 2); render(r, items, pos, m); if (overflows(r)) hi = m - 1; else lo = m; }
-        render(r, items, pos, lo);
-        pos = lo;
+      let placed = 0;
+      for (const g of groups) {
+        let pos = 0;
+        for (const r of g.regions) {
+          r.style.fontSize = f + 'mm';
+          let lo = pos, hi = g.total;
+          while (lo < hi) { const m = Math.ceil((lo + hi) / 2); render(r, g.items, pos, m); if (overflows(r)) hi = m - 1; else lo = m; }
+          render(r, g.items, pos, lo);
+          pos = lo;
+        }
+        g.pos = pos;
+        placed += pos;
       }
-      return pos;
+      return placed;
     };
     let lo = 0.6 * f0, hi = 1.5 * f0;
     if (fill(lo) >= total) {
       for (let k = 0; k < 12; k++) { const mid = (lo + hi) / 2; if (fill(mid) >= total) lo = mid; else hi = mid; }
     }
-    let pos = fill(lo);
+    let placed = fill(lo);
     const tighten = () => { for (const r of regions) { const h = r.style.height; r.style.height = 'auto'; const need = r.scrollHeight; r.style.height = h;
       const floor = css(r, '--h0') * 96 / 25.4;
       const want = Math.max(need, floor);
       if (want + 2 < r.clientHeight) r.style.height = (want * 25.4 / 96) + 'mm'; } };
-    if (pos < total && !toSpare(page, textFrom(items, pos), lo, regions[regions.length - 1])) {
+    const rest = () => groups.filter(g => g.pos < g.total).map(g => textFrom(g.items, g.pos)).join('');
+    if (placed < total && !toSpare(page, rest(), lo, regions[regions.length - 1])) {
       let f = lo;
-      while (pos < total && f > 0.45 * f0) { f -= 0.03 * f0; pos = fill(f); }
-      if (pos < total) dropped++;
+      while (placed < total && f > 0.45 * f0) { f -= 0.03 * f0; placed = fill(f); }
+      if (placed < total) dropped++;
     }
     tighten();
   }
