@@ -65,6 +65,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out")
     p.add_argument("--force", action="store_true", help="перезаписать существующий PDF")
 
+    p = sub.add_parser(
+        "review", help="вторая проверка перевода моделью (Codex): сомнения и замечания в astra/"
+    )
+    p.add_argument("--book", required=True)
+    p.add_argument(
+        "--dry-run", action="store_true", help="только записать astra/prompt.md, без запуска"
+    )
+
     p = sub.add_parser("check", help="проверка последней сборки inplace по итоговой вёрстке")
     p.add_argument("--book", required=True)
 
@@ -130,6 +138,13 @@ def dispatch(args: argparse.Namespace) -> None:
         from book_translate import plain
 
         plain.run(book, args.out, force=args.force)
+    elif args.step == "review":
+        from book_translate import review
+
+        found = review.run(book, dry_run=args.dry_run)
+        for p in found:
+            print(p)
+        print("промпт записан" if args.dry_run else f"замечаний к прогону: {len(found)}")
     elif args.step == "check":
         from book_translate import check, inplace
 

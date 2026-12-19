@@ -1,5 +1,6 @@
 """Исполняемые спеки пунктов SPEC.md на маленьких примерах, без книги и без Chrome."""
 
+import subprocess
 import base64
 import hashlib
 import sys
@@ -562,3 +563,56 @@ def test_draft_cleans_persian_text_layer():
     assert "پارچه\u200cهای" in text and "می\u200cرسید" in text
     assert "(الوند، 1355: 112)" in text
     assert draft.clean("Hello", rtl=False, persian=False) == "Hello"
+
+
+def _review_book(tmp_path):
+    from types import SimpleNamespace
+
+    (tmp_path / "translation").mkdir()
+    (tmp_path / "translation" / "p-001.json").write_text('{"source": "a", "translation": "b"}')
+    return SimpleNamespace(
+        workdir=tmp_path,
+        title={"heading": "Автор<br>«Статья»"},
+        slug="x",
+        ocr_lang="fas",
+        source_dir="rtl",
+        target_lang="ru",
+    )
+
+
+def test_review_accepts_reports_and_copies_doubts(tmp_path):
+    from book_translate import review
+
+    book = _review_book(tmp_path)
+
+    def fake(cmd, **kw):
+        assert (
+            cmd[:2] == ["codex", "exec"]
+            and "Автор «Статья»" in cmd[-1]
+            and "справа налево" in cmd[-1]
+        )
+        r = tmp_path / "astra"
+        (r / review.DOUBTS_FILE).write_text(review.DOUBTS_HEADER + "\np-001\tw\tсогласна\t\tx\n")
+        (r / review.REMARKS_FILE).write_text(review.REMARKS_HEADER + "\n")
+        (r / review.SUMMARY_FILE).write_text("итог")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    assert review.run(book, runner=fake) == []
+    assert (tmp_path / review.DOUBTS_FILE).exists()
+    assert (tmp_path / "astra" / "prompt.md").exists()
+
+
+def test_review_reports_changed_translation_and_missing_files(tmp_path):
+    from book_translate import review
+
+    book = _review_book(tmp_path)
+
+    def fake(cmd, **kw):
+        (tmp_path / "translation" / "p-001.json").write_text('{"source": "a", "translation": "c"}')
+        return subprocess.CompletedProcess(cmd, 1)
+
+    found = review.run(book, runner=fake)
+    assert found[0].startswith("codex завершился с кодом 1")
+    assert "перевод изменён проверкой: p-001.json" in found
+    assert any(f.startswith("нет astra/") for f in found)
+    assert not (tmp_path / review.DOUBTS_FILE).exists()
