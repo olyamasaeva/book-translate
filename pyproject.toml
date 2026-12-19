@@ -1,6 +1,6 @@
 [project]
 name = "book-translate"
-version = "0.3.0"
+version = "0.5.1"
 description = "Translate scanned books into a bilingual PDF and a PDF with the translation laid out on the original pages"
 readme = "README.md"
 license = "MIT"

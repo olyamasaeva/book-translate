@@ -23,6 +23,34 @@
       show_root_heading: false
       heading_level: 3
 
+## Черновик оригинала
+
+::: book_translate.draft
+    options:
+      show_root_heading: false
+      heading_level: 3
+
+## Перевод фраза к фразе
+
+::: book_translate.pairs
+    options:
+      show_root_heading: false
+      heading_level: 3
+
+## Перевод текстом
+
+::: book_translate.plain
+    options:
+      show_root_heading: false
+      heading_level: 3
+
+## Вторая проверка
+
+::: book_translate.review
+    options:
+      show_root_heading: false
+      heading_level: 3
+
 ## CLI
 
 ::: book_translate.cli

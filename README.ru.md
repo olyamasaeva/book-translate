@@ -16,14 +16,20 @@
 и картинок. Он для печатных страниц, от которых остались только сканы или фото с телефона:
 книг, инструкций к технике, вкладышей из коробки, схем сборки и подключения. Claude читает изображения
 страниц и переводит их, а утилита укладывает перевод обратно на страницы оригинала,
-не закрывая фотографии, рисунки и выкройки. На выходе три файла:
+не закрывая фотографии, рисунки и выкройки. На выходе такие файлы:
 
 - **PDF с переводом на странице**: текст оригинала на каждой странице заменён переводом
   в той же вёрстке;
 - **двуязычный PDF**: скан страницы слева, перевод справа;
 - **читалка**: один HTML-файл, который открывается без интернета, с оригиналом и переводом
-  рядом. При наведении на фразу подсвечивается её пара, а у слов, в которых переводчик
-  сомневался, есть подсказка с его догадкой и, после проверки, с вердиктом по словарю.
+  рядом. При наведении на фразу подсвечивается её пара. Слова, в которых переводчик
+  сомневался, подчёркнуты в обеих колонках, а в подсказке одна заметка переводчика:
+  догадка, второе мнение и проверенные источники;
+- **перевод текстом**: PDF только с переводом, без колонтитулов, с примечаниями
+  переводчика в конце.
+
+Шаг `review` отдаёт перевод на вторую проверку другой модели (Codex CLI): она сверяет
+перевод с оригиналом и пишет сомнения и замечания в таблицы, сам перевод не трогает.
 
 ![Читалка: финский оригинал слева, английский перевод справа, одна пара фраз подсвечена](docs/img/reader.png)
 
@@ -83,7 +89,13 @@ book.pdf ──pages──► pages/p-NNN[a|b].jpg
            translation by reading the page images
            (a multimodal model or a human)
                          ▼
+   (or sentence pairs: pairs/p-NNN.json ──pairs──► translation/,
+    with a draft of the original from the text layer: draft)
+                         ▼
                translation/p-NNN.json ──bilingual──► bilingual PDF
+                         │ ├──reader──► HTML reader
+                         │ ├──plain───► plain-text PDF
+                         │ └──review──► second opinion in astra/
                          │
        layout (text blocks, ink and photo masks, OCR per block)
                          ▼
@@ -102,12 +114,16 @@ JSON-файл на каждую страницу.
 uv sync
 cp conf/book.example.yaml data/<book>/book.yaml       # then edit it
 uv run book-translate pages     --book data/<book>/book.yaml book.pdf
+uv run book-translate draft     --book data/<book>/book.yaml book.pdf   # optional: original text from the PDF text layer → draft/
 # translate the pages into data/<book>/translation/ (see below)
+uv run book-translate pairs     --book data/<book>/book.yaml [--force]  # if you translated sentence by sentence into pairs/
 uv run book-translate bilingual --book data/<book>/book.yaml [--force]
 nice -n 19 uv run book-translate layout --book data/<book>/book.yaml --jobs 2
 uv run book-translate inplace   --book data/<book>/book.yaml [--pages p-023a,p-041b --out sub.pdf] [--force]
 uv run book-translate check     --book data/<book>/book.yaml
 uv run book-translate reader    --book data/<book>/book.yaml [--force]   # offline HTML: original and translation side by side, hover highlights pairs
+uv run book-translate plain     --book data/<book>/book.yaml [--out t.pdf] [--force]   # the translation alone, as running text
+uv run book-translate review    --book data/<book>/book.yaml [--dry-run]  # second opinion by Codex CLI; --dry-run only writes the prompt
 uv run book-translate compress  finished.pdf          # downsample scans to 150 dpi → finished-compressed.pdf
 ```
 
@@ -149,6 +165,9 @@ uv run book-translate compress  finished.pdf          # downsample scans to 150 
 | `labels` | слова, которые печатаются в PDF («с.», «ещё не переведено», типы страниц); по умолчанию английские |
 | `editorial_patterns` | регулярные выражения, которые вырезаются из перевода, например пометки переводчика вроде «[пересказ]» |
 | `note_boilerplate` | фрагменты, по которым из примечаний переводчика убираются служебные фразы |
+| `source_dir` | `ltr` (по умолчанию) или `rtl`: направление письма оригинала в читалке |
+| `source_digits` | десять цифр письма оригинала (`۰۱۲۳۴۵۶۷۸۹`); `pairs` возвращает их в текст оригинала |
+| `output` | имена готовых файлов: `bilingual`, `inplace`, `reader`, `plain` |
 | `title` | титульная страница двуязычного PDF в виде HTML |
 | `tesseract`, `chrome` | какие программы запускать |
 
@@ -172,6 +191,23 @@ uv run book-translate compress  finished.pdf          # downsample scans to 150 
 читаются. Полные правила для переводчика (колонки, заголовки, цитаты, сноски, надписи на
 выкройках) лежат в `docs/translation-instruction.md`.
 
+Тексты, которые читают рядом с оригиналом (статьи, источники, письменности без заглавных
+букв, по которым можно делить фразы), удобнее переводить парами фраз в `pairs/p-NNN.json`
+и собирать `translation/` командой `pairs`:
+
+```json
+{"printed": "54", "kind": "text",
+ "paras": [[["sentence", "its translation"], ["sentence", "its translation"]],
+           {"verse": [["line", "translated line"]]}],
+ "captions": [], "notes": "",
+ "doubts": [{"word": "word of the original", "target": "word of the translation",
+             "comment": "one translator's note: guess, second opinion, sources"}]}
+```
+
+`pairs` сообщает об абзаце, где оригинал или перевод делится на другое число фраз, чем
+пар, и о сомнении, чьего `word` или `target` нет в тексте. Перевод, собранный не из пар,
+без `--force` не перезаписывается.
+
 ## Безопасность
 
 Переводы и вывод OCR считаются недоверенным текстом:
@@ -194,7 +230,8 @@ uv run book-translate compress  finished.pdf          # downsample scans to 150 
 
 | Что | Где |
 |---|---|
-| Код | `book_translate/`: `pages`, `layout`, `bilingual`, `inplace`, `check`, `reader`, `compress`; CLI в `cli.py` |
+| Код | `book_translate/`: `pages`, `draft`, `pairs`, `layout`, `bilingual`, `inplace`, `check`, `reader`, `plain`, `review`, `compress`; CLI в `cli.py` |
+| Словари | `dictionaries/karelian/`: проверка сомнений по словарю VepKar (карельский, вепсский) и поиск параллельных строк в корпусе народной поэзии SKVR |
 | Пример конфига | `conf/book.example.yaml` |
 | Книги | `data/<book>/`, git их игнорирует. Сканы и тексты книг защищены авторским правом и в репозиторий не попадают |
 | Контракт | `SPEC.md`, пункты `BT-N`, каждый закреплён тестом в `tests/` |
@@ -212,8 +249,11 @@ uv run pytest
 
 ## Ограничения
 
-- Письменности справа налево и вертикальные не поддерживаются. Развороты и колонки
-  всегда упорядочиваются слева направо, настройки `dir` у документов нет.
+- Письмо справа налево работает в читалке, двуязычном PDF и переводе текстом
+  (`source_dir: rtl`, проверено на персидской статье в 16 страниц). PDF с переводом на
+  странице для него пока не годится: оригинал остаётся виден, колонтитулы садятся не в
+  свои блоки. Развороты и колонки всегда упорядочиваются слева направо. Вертикальное
+  письмо не поддерживается.
 - Скрипт подгонки делит текст по пробелам, поэтому в языках без пробелов между словами
   (китайский, японский, тайский) текст нельзя укорачивать по словам. Инструкции на
   китайском, японском и корейском ещё не проверялись; если попробуете, напишите в issue,
@@ -251,10 +291,11 @@ uv run pytest
 длиннее оригинала, блоки сначала расширяются на белые поля.
 
 **Какие языки поддерживаются?**
-Любой исходный язык с письмом слева направо, который Tesseract умеет читать для разметки,
-на любой язык перевода с письмом слева направо. Целиком пока переведены книги с финского
-на русский и с финского и карельского на русский. Картинки выше взяты из пятистраничного
-демо с финского на английский.
+Любой исходный язык, который Tesseract умеет читать для разметки, на любой язык перевода
+с письмом слева направо. Для оригиналов справа налево (персидский, арабский, иврит)
+собираются читалка, двуязычный PDF и перевод текстом, PDF с переводом на странице пока нет.
+Переведены книги с финского и с финского и карельского на русский и персидская научная
+статья на русский. Картинки выше взяты из пятистраничного демо с финского на английский.
 
 **Нужен ли API-ключ?**
 Нет. С Claude Code перевод идёт прямо в вашей сессии Claude Code. Утилита работает без

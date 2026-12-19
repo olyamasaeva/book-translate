@@ -68,7 +68,7 @@ different case:
 
 <a id="what-you-get"></a>
 
-## 📚 Scans or photos in, three files out
+## 📚 Scans or photos in, PDFs and a reader out
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/shot-hero-dark.png"><img src="docs/img/shot-hero-light.png" width="100%" alt="A page of a 1903 Finnish photo album: the scan, and the same page with the caption translated into English in place" /></picture>
 
@@ -77,7 +77,9 @@ different case:
 | 📄 **In-place PDF** | The original text on each page is replaced with the translation in the same layout. |
 | 📖 **Bilingual PDF** | The page scan on the left, the translation on the right. |
 | 🔦 **Reader** | One offline HTML file, original and translation side by side; hovering a sentence highlights its counterpart. |
-| ❓ **Doubts** | Words the translator was unsure about carry a tooltip with the guess and, once checked, the dictionary verdict. |
+| 📝 **Plain PDF** | The translation alone as running text: running heads dropped, paragraphs split by a page break joined, original page numbers as small marks, translator's notes at the end. |
+| ❓ **Doubts** | Words the translator was unsure about are underlined in both columns of the reader and carry one translator's note: the guess, the second opinion and the sources checked. |
+| 🔎 **Review** | A second model (Codex CLI) checks the translation against the original and writes doubts and remarks into tables; the translation itself is not touched. |
 | ✅ **Check** | Counts boxes on photos, overlaps, shrunk or overflowing text and original words still visible. |
 | 🗜️ **Compress** | Downsamples scans to 150 dpi for sending. |
 
@@ -99,8 +101,11 @@ different case:
 
 ## 🧭 What it doesn't do yet
 
-- **Right-to-left and vertical scripts** are not supported. Spreads and columns are always
-  ordered left to right, and documents have no `dir` setting.
+- **Right-to-left scripts** work in the reader, the bilingual and the plain PDF
+  (`source_dir: rtl`, tested on a 16-page Persian journal article). The in-place PDF is not
+  usable for them yet: the original stays visible and running heads land in the wrong
+  boxes. Spreads and columns are always ordered left to right. Vertical scripts are not
+  supported.
 - **Scripts without spaces** between words (Chinese, Japanese, Thai) cannot be shortened
   word by word: the fitting script splits text on spaces. Manuals in Chinese, Japanese or
   Korean have not been tested yet; if you try one, please open an issue with the result.
@@ -137,9 +142,11 @@ translated in place like photo captions, and the drawing stays visible. Dense sc
 with dozens of tiny labels have not been tested yet.
 
 **Which languages are supported?**
-Any left-to-right source language that Tesseract can read for layout, into any
-left-to-right target language. Whole books so far: Finnish → Russian and Finnish with
-Karelian → Russian. The pictures above are a five-page Finnish → English demo.
+Any source language that Tesseract can read for layout, into any left-to-right target
+language. Right-to-left originals (Persian, Arabic, Hebrew) get the reader, the bilingual
+and the plain PDF, not the in-place PDF yet. Translated so far: whole books Finnish →
+Russian and Finnish with Karelian → Russian, a Persian journal article → Russian. The
+pictures above are a five-page Finnish → English demo.
 
 **Do I need an API key?**
 No. With Claude Code the translation happens in your Claude Code session. The CLI runs
@@ -161,7 +168,13 @@ book.pdf ──pages──► pages/p-NNN[a|b].jpg
            translation by reading the page images
            (a multimodal model or a human)
                          ▼
+   (or sentence pairs: pairs/p-NNN.json ──pairs──► translation/,
+    with a draft of the original from the text layer: draft)
+                         ▼
                translation/p-NNN.json ──bilingual──► bilingual PDF
+                         │ ├──reader──► HTML reader
+                         │ ├──plain───► plain-text PDF
+                         │ └──review──► second opinion in astra/
                          │
        layout (text blocks, ink and photo masks, OCR per block)
                          ▼
@@ -182,12 +195,16 @@ JSON file per page.
 uv sync
 cp conf/book.example.yaml data/<book>/book.yaml       # then edit it
 uv run book-translate pages     --book data/<book>/book.yaml book.pdf
+uv run book-translate draft     --book data/<book>/book.yaml book.pdf   # optional: original text from the PDF text layer → draft/
 # translate the pages into data/<book>/translation/ (see below)
+uv run book-translate pairs     --book data/<book>/book.yaml [--force]  # if you translated sentence by sentence into pairs/
 uv run book-translate bilingual --book data/<book>/book.yaml [--force]
 nice -n 19 uv run book-translate layout --book data/<book>/book.yaml --jobs 2
 uv run book-translate inplace   --book data/<book>/book.yaml [--pages p-023a,p-041b --out sub.pdf] [--force]
 uv run book-translate check     --book data/<book>/book.yaml
 uv run book-translate reader    --book data/<book>/book.yaml [--force]   # offline HTML: original and translation side by side, hover highlights pairs
+uv run book-translate plain     --book data/<book>/book.yaml [--out t.pdf] [--force]   # the translation alone, as running text
+uv run book-translate review    --book data/<book>/book.yaml [--dry-run]  # second opinion by Codex CLI; --dry-run only writes the prompt
 uv run book-translate compress  finished.pdf          # downsample scans to 150 dpi → finished-compressed.pdf
 ```
 
@@ -230,6 +247,9 @@ not load without it:
 | `labels` | words printed in the PDFs ("p.", "not translated yet", page kinds); English by default |
 | `editorial_patterns` | regexes removed from the translation, e.g. translator's markers like "[summary]" |
 | `note_boilerplate` | fragments that drop service sentences from translator's notes |
+| `source_dir` | `ltr` (default) or `rtl`: direction of the original script in the reader |
+| `source_digits` | ten digits of the original script (`۰۱۲۳۴۵۶۷۸۹`); `pairs` puts them back into the source text |
+| `output` | file names of the results: `bilingual`, `inplace`, `reader`, `plain` |
 | `title` | title page of the bilingual PDF, as HTML |
 | `tesseract`, `chrome` | which programs to run |
 
@@ -252,6 +272,23 @@ One JSON file per page:
 The field names are the same for any language pair. Files that use the older keys
 `fi`/`ru` are read too. The full rules for translators (columns, headings, quotes,
 footnotes, labels on patterns) are in `docs/translation-instruction.md`.
+
+For texts that are read side by side (articles, sources, scripts with no capital letters
+to split sentences on), write the page as sentence pairs in `pairs/p-NNN.json` and build
+`translation/` with `pairs`:
+
+```json
+{"printed": "54", "kind": "text",
+ "paras": [[["sentence", "its translation"], ["sentence", "its translation"]],
+           {"verse": [["line", "translated line"]]}],
+ "captions": [], "notes": "",
+ "doubts": [{"word": "word of the original", "target": "word of the translation",
+             "comment": "one translator's note: guess, second opinion, sources"}]}
+```
+
+`pairs` reports a paragraph whose original or translation splits into a different number
+of sentences than the pairs, and a doubt whose `word` or `target` is not in the text. It
+does not overwrite a translation that was not built from pairs unless you pass `--force`.
 
 ### Fitting a longer translation
 
@@ -281,7 +318,8 @@ config from someone else before running it.
 
 | What | Where |
 |---|---|
-| Code | `book_translate/`: `pages`, `layout`, `bilingual`, `inplace`, `check`, `reader`, `compress`; CLI in `cli.py` |
+| Code | `book_translate/`: `pages`, `draft`, `pairs`, `layout`, `bilingual`, `inplace`, `check`, `reader`, `plain`, `review`, `compress`; CLI in `cli.py` |
+| Dictionaries | `dictionaries/karelian/`: check translation doubts against the VepKar dictionary (Karelian, Veps) and find parallel lines in the SKVR folk-poetry corpus |
 | Example config | `conf/book.example.yaml` |
 | Books | `data/<book>/`, ignored by git. Book scans and texts are copyrighted and never go into the repository |
 | Contract | `SPEC.md`, items `BT-N`, each pinned by a test in `tests/` |
