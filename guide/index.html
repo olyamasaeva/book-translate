@@ -382,7 +382,29 @@
   <a href="#6" class="md-nav__link">
     <span class="md-ellipsis">
       
-        6. Сжать для отправки
+        6. Читалка и перевод текстом
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Вторая проверка
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Сжать для отправки
       
     </span>
   </a>
@@ -558,7 +580,29 @@
   <a href="#6" class="md-nav__link">
     <span class="md-ellipsis">
       
-        6. Сжать для отправки
+        6. Читалка и перевод текстом
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Вторая проверка
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Сжать для отправки
       
     </span>
   </a>
@@ -716,6 +760,19 @@ Chrome ищется среди обычных имён и путей Linux, macO
   валиден, <code>printed</code> идут подряд.</li>
 <li>Перевод бывает заметно длиннее оригинала — поэтому плашки растут в белые поля.</li>
 </ul>
+<p>Статьи и тексты справа налево удобнее переводить фраза к фразе. Если у PDF есть
+текстовый слой, <code>draft</code> пишет черновик оригинала по страницам в <code>draft/p-NNN.txt</code>,
+уже без управляющих символов направления письма, кашиды и арабских форм букв:</p>
+<pre><code class="language-bash">uv run book-translate draft --book data/&lt;книга&gt;/book.yaml book.pdf
+</code></pre>
+<p>Перевод пишется в <code>pairs/p-NNN.json</code>: абзац — список пар <code>[фраза, перевод]</code>, стих —
+<code>{"verse": [[строка, перевод строки]]}</code>. Сомнение — <code>word</code> (слово оригинала), <code>target</code>
+(слово перевода) и <code>comment</code> (одна заметка переводчика для читалки). Сборка:</p>
+<pre><code class="language-bash">uv run book-translate pairs --book data/&lt;книга&gt;/book.yaml
+</code></pre>
+<p><code>pairs</code> пишет <code>translation/</code> и печатает расхождения: абзац, где оригинал или перевод
+делится на другое число фраз, чем пар, и сомнения, чьего слова нет в тексте. Цифры
+письма книги задаёт <code>source_digits</code>, направление письма в читалке — <code>source_dir: rtl</code>.</p>
 <h2 id="4-pdf">4. Двуязычный PDF</h2>
 <pre><code class="language-bash">uv run book-translate bilingual --book data/&lt;книга&gt;/book.yaml
 </code></pre>
@@ -739,7 +796,24 @@ uv run book-translate check   --book data/&lt;книга&gt;/book.yaml
 скана, поэтому не зависит от языка; для правильного счёта нужен верный <code>ocr_lang</code>.
 Первые три должны быть нулями. Числа держать между прогонами — регрессия видна
 сразу.</p>
-<h2 id="6">6. Сжать для отправки</h2>
+<h2 id="6">6. Читалка и перевод текстом</h2>
+<pre><code class="language-bash">uv run book-translate reader --book data/&lt;книга&gt;/book.yaml
+uv run book-translate plain  --book data/&lt;книга&gt;/book.yaml
+</code></pre>
+<p>Читалка — один HTML без интернета: оригинал и перевод рядом, при наведении
+подсвечивается пара фраз, слова с сомнениями подчёркнуты в обеих колонках.
+<code>plain</code> — PDF только с переводом: колонтитулы убраны, абзац, разорванный страницей,
+склеен, номера страниц оригинала — мелкими метками, примечания переводчика — в конце.</p>
+<h2 id="7">7. Вторая проверка</h2>
+<pre><code class="language-bash">uv run book-translate review --book data/&lt;книга&gt;/book.yaml [--dry-run]
+</code></pre>
+<p>Запускает Codex CLI во временной копии перевода и сканов, поэтому книгу он изменить не
+может. Вердикт по каждому сомнению и замечания по смыслу пишутся в <code>astra/</code>. Если прогон
+не принят (ошибка Codex, нет отчёта, копия перевода изменена), команда завершается с
+кодом 1, а отчёты прогона лежат в <code>astra/не-принято/</code>. Читать Codex может любые файлы
+вашей учётной записи, поэтому <code>review</code> — только для текстов из надёжных источников. <code>--dry-run</code> только пишет промпт в <code>astra/prompt.md</code>. Каждое
+замечание сверять со сканом до правки: вторая модель тоже ошибается.</p>
+<h2 id="8">8. Сжать для отправки</h2>
 <pre><code class="language-bash">uv run book-translate compress готовый.pdf
 </code></pre>
 <p>Сканы — до 150 dpi, текст остаётся векторным; результат — <code>&lt;имя&gt;-compressed.pdf</code>
