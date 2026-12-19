@@ -93,6 +93,8 @@ def problems(workdir: Path, before: dict[str, str]) -> list[str]:
     if changed:
         out.append(f"перевод изменён проверкой: {', '.join(changed)}")
     review = workdir / REVIEW_DIR
+    if review.is_symlink() or not review.is_dir():
+        return out + [f"{REVIEW_DIR}/: не обычная папка"]
     for name, header in ((DOUBTS_FILE, DOUBTS_HEADER), (REMARKS_FILE, REMARKS_HEADER)):
         path = review / name
         if path.is_symlink() or (path.exists() and not path.is_file()):

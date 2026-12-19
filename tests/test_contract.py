@@ -687,6 +687,14 @@ def test_review_rejects_symlinked_report_and_keeps_timeout_reports(tmp_path):
         (_sandbox(cmd) / "astra" / review.SUMMARY_FILE).write_text("половина")
         raise subprocess.TimeoutExpired(cmd, 1)
 
+    def dir_linked(cmd, **kw):
+        box = _sandbox(cmd)
+        (box / "astra").rmdir()
+        (box / "astra").symlink_to(tmp_path)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    assert f"{review.REVIEW_DIR}/: не обычная папка" in review.run(book, runner=dir_linked)
+
     found = review.run(book, runner=slow)
     assert found[0].startswith("codex не уложился")
     assert (tmp_path / "astra" / review.FAILED_DIR / review.SUMMARY_FILE).read_text() == "половина"
