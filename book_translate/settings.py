@@ -40,6 +40,7 @@ class Book:
     out_bilingual: Path
     out_inplace: Path
     out_reader: Path
+    out_plain: Path
     ocr_lang: str
     source_lower: str
     source_upper: str
@@ -63,6 +64,8 @@ class Book:
     note_boilerplate: tuple = ()
     labels: dict = field(default_factory=dict)
     title: dict = field(default_factory=dict)
+    source_dir: str = "ltr"
+    source_digits: str | None = None
     tesseract: str = "system"
     chrome: str | None = None
 
@@ -186,12 +189,17 @@ def load(path: str | Path) -> Book:
     raw["out_bilingual"] = resolve(output.get("bilingual", f"{slug}-bilingual.pdf"))
     raw["out_inplace"] = resolve(output.get("inplace", f"{slug}-inplace.pdf"))
     raw["out_reader"] = resolve(output.get("reader", f"{slug}-reader.html"))
+    raw["out_plain"] = resolve(output.get("plain", f"{slug}-translation.pdf"))
     unknown = set(raw) - set(Book.__dataclass_fields__)
     if unknown:
         raise ValueError(f"неизвестные поля в {path.name}: {', '.join(sorted(unknown))}")
     missing = [name for name in LANGUAGE_FIELDS if not raw.get(name)]
     if missing:
         raise ValueError(f"в {path.name} не задан язык книги: {', '.join(missing)}")
+    if raw.get("source_dir", "ltr") not in ("ltr", "rtl"):
+        raise ValueError(f"{path.name}: source_dir — ltr или rtl")
+    if raw.get("source_digits") is not None and len(str(raw["source_digits"])) != 10:
+        raise ValueError(f"{path.name}: source_digits — ровно 10 цифр письма книги, от 0 до 9")
     validate(raw, path.name)
     for key in TUPLES:
         if key in raw:

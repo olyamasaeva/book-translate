@@ -8,6 +8,7 @@ output:
   bilingual: example-bilingual.pdf
   inplace: example-inplace.pdf
   reader: example-reader.html
+  plain: example-translation.pdf
 
 page_width_mm: 148
 # page_height_mm: 210        # default: from the median aspect ratio of the scans
@@ -19,6 +20,8 @@ source_lower: "a-z"           # alphabet of the original, as a regex character s
 source_upper: "A-Z"
 target_letters: "а-яёА-ЯЁ"    # alphabet of the translation
 target_lang: ru               # lang attribute of the generated documents
+# source_dir: rtl             # ltr | rtl — direction of the original script (Persian, Arabic, Hebrew: rtl)
+# source_digits: "۰۱۲۳۴۵۶۷۸۹" # digits of the original script; pairs puts them back into the source text
 notes_headings: [Примечания]  # heading of the footnotes block in the translation
 
 quote_open: "\"«“'"

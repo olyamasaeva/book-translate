@@ -251,7 +251,7 @@ def test_читалка_выделяет_сомнительное_слово_с_
     assert spans[1] == []
     html_text = reader.marked(texts[0], spans[0])
     assert '<mark class="doubt"' in html_text and "kešu repońi</mark>" in html_text
-    assert "ручная лисонька" in html_text and "Astra: верно" in html_text
+    assert "ручная лисонька" in html_text and "второе мнение: верно" in html_text
 
 
 def test_читалка_показывает_вердикт_словаря():
@@ -480,3 +480,85 @@ def test_подписи_null_не_ломают_раскладку(tmp_path, monk
     )
     monkeypatch.setattr(layout, "TRANSLATION", str(tmp_path))
     assert layout.source_tokens("p-001") == {"alpha", "beta"}
+
+
+def test_reader_splits_persian_sentences():
+    source = "یزد شهری است در قلب کویر. آیا چنین بود؟ مردمانش آن را حفظ کرده‌اند."
+    translation = "Йезд — город в сердце пустыни. Так ли это было? Его жители сохранили его."
+    [(pairs, verse)] = reader.units(source, translation)
+    assert len(pairs) == 3 and not verse
+    assert pairs[1] == ("آیا چنین بود؟", "Так ли это было?")
+
+
+def test_plain_drops_running_heads_and_joins_split_paragraph():
+    from book_translate import plain
+
+    pages = [
+        ("с. 1", ["Журнал 1", "Начало фразы, которая"]),
+        ("с. 2", ["Журнал 2", "продолжается здесь.", "# Глава"]),
+        ("с. 3", ["Журнал 3", "Новый абзац."]),
+    ]
+    heads = plain.running_heads([p for _, p in pages])
+    assert heads == {"Журнал"}
+    cleaned = [
+        (label, [p for p in ps if p.rstrip("0123456789 ") not in heads]) for label, ps in pages
+    ]
+    out = plain.blocks(cleaned)
+    assert [k for k, _ in out] == ["p", "h2", "p"]
+    assert "продолжается здесь." in out[0][1] and "с. 2" in out[0][1]
+
+
+def test_doubt_tip_uses_single_translator_comment():
+    d = {"word": "زانوبند", "guess": "подвязки?", "comment": "Подвязки, подтверждено по Тавернье."}
+    tip = reader.doubt_tip(d, {"вердикт": "согласна", "вариант_astra": "", "пояснение": "x"})
+    assert tip == "زانوبند\nПодвязки, подтверждено по Тавернье."
+    assert "Astra" not in reader.doubt_tip({"word": "w", "guess": "g"}, {"вердикт": "да"})
+
+
+def test_doubt_marked_in_translation_by_target_in_same_phrase():
+    texts = ["سطر اول با زانوبند.", "سطر دوم."]
+    trs = ["Подвязки там.", "И подвязки тут."]
+    doubts = [{"word": "زانوبند", "target": "подвязки", "comment": "c"}]
+    tips = [reader.doubt_tip(doubts[0], None)]
+    src = reader.doubt_spans(texts, doubts, tips)
+    assert src[0] and not src[1]
+    tr = reader.doubt_spans(trs, doubts, tips, key="target", prefer=[0])
+    assert tr[0] and not tr[1]
+    assert "<mark" in reader.marked(trs[0], tr[0])
+
+
+def test_pairs_builds_page_and_reports_mismatch():
+    from book_translate import pairs
+
+    data = {
+        "printed": "52",
+        "paras": [
+            [["یزد شهری است. آیا چنین بود؟", "Йезд — город. Так ли это было?"]],
+            [["یزد شهری است.", "Йезд — город."], ["در سال 1392 بود.", "Это было в 1392 году."]],
+            {"verse": [["بیت اول", "Строка один"], ["بیت دوم", "Строка два"]]},
+        ],
+        "doubts": [
+            {"word": "یزد", "target": "Йезд", "comment": "c"},
+            {"word": "نیست", "target": "нет"},
+        ],
+    }
+    out, problems = pairs.page(data, "۰۱۲۳۴۵۶۷۸۹")
+    assert "۱۳۹۲" in out["source"] and "1392" in out["translation"]
+    assert "بیت اول\nبیت دوم" in out["source"] and out["from_pairs"] is True
+    assert problems == [
+        "сомнение «نیست» не найдено в оригинале",
+        "слово перевода «нет» не найдено в переводе",
+    ]
+    bad, problems = pairs.page({"paras": [[["یک. دو.", "Один."], ["سه.", "Три."]]]}, None)
+    assert problems and problems[0].startswith("абзац 0")
+
+
+def test_draft_cleans_persian_text_layer():
+    from book_translate import draft
+
+    raw = "\u202bبا تأسيس سلسلة صفوي\u202c\u202a ،\u202c اتحاد پارچههاي مـرغوب ميرسيد )الوند (112 :1355 ،"
+    text = draft.clean(raw, rtl=True, persian=True)
+    assert "\u202b" not in text and "ـ" not in text
+    assert "پارچه\u200cهای" in text and "می\u200cرسید" in text
+    assert "(الوند، 1355: 112)" in text
+    assert draft.clean("Hello", rtl=False, persian=False) == "Hello"

@@ -26,7 +26,7 @@ SCAN_WIDTH = 760
 SCAN_QUALITY = 62
 CONFIRMED = "да"
 SECOND_OPINION = "сомнения-astra.tsv"
-SENTENCE_END = re.compile(r'(?<=[.!?…])["»”)]?\s+(?=[—–«"„(A-ZÄÖÅŠŽČŃА-ЯЁ])')
+SENTENCE_END = re.compile(r'(?<=[.!?…؟])["»”)]?\s+(?=[—–«"„(A-ZÄÖÅŠŽČŃА-ЯЁء-يپ-ی])')
 ALTERNATIVES = re.compile(r" / |…")
 MAX_DOUBT_WORD = 200
 
@@ -71,13 +71,16 @@ def second_opinion(workdir: Path) -> dict:
 
 
 def doubt_tip(d: dict, opinion: dict | None) -> str:
+    """Подсказка к сомнению: одна заметка переводчика из `comment`, иначе догадка и проверки построчно."""
+    if d.get("comment"):
+        return f"{d.get('word', '')}\n{d['comment']}"
     tip = f"{d.get('word', '')}\nдогадка: {d.get('guess', '?')}"
     if opinion:
         verdict = opinion.get("вердикт", "")
         variant = opinion.get("вариант_astra", "")
         note = opinion.get("пояснение", "")
         tip += (
-            f"\nAstra: {verdict}"
+            f"\nвторое мнение: {verdict}"
             + (f" — {variant}" if variant else "")
             + (f" ({note})" if note else "")
         )
@@ -114,12 +117,20 @@ def marked(text: str, spans: list[tuple[int, int, str, str]]) -> str:
 
 
 def doubt_spans(
-    texts: list[str], doubts: list[dict], tips: list[str]
+    texts: list[str],
+    doubts: list[dict],
+    tips: list[str],
+    key: str = "word",
+    prefer: list[int | None] | None = None,
 ) -> list[list[tuple[int, int, str, str]]]:
-    """Первое вхождение каждого сомнительного слова (или его частей через « / » и «…») в текстах страницы."""
+    """Первое вхождение каждого сомнительного слова (или его частей через « / » и «…») в текстах страницы.
+
+    `key` — поле сомнения со словом (`word` в оригинале, `target` в переводе); `prefer` — номер текста,
+    где искать сначала (фраза, в которой слово нашлось в оригинале).
+    """
     spans = [[] for _ in texts]
-    for d, tip in zip(doubts, tips):
-        word = d.get("word", "")
+    for n, (d, tip) in enumerate(zip(doubts, tips)):
+        word = d.get(key, "")
         if len(word) > MAX_DOUBT_WORD:
             continue
         for piece in ALTERNATIVES.split(word):
@@ -127,7 +138,12 @@ def doubt_spans(
             if len(piece) < 2:
                 continue
             pattern = re.compile(re.escape(piece), re.IGNORECASE)
-            for i, text in enumerate(texts):
+            first = prefer[n] if prefer and prefer[n] is not None else None
+            order = ([first] if first is not None else []) + [
+                i for i in range(len(texts)) if i != first
+            ]
+            for i in order:
+                text = texts[i]
                 m = pattern.search(text)
                 if m:
                     spans[i].append((m.start(), m.end(), tip, doubt_class(d)))
@@ -154,6 +170,11 @@ def page_html(pid: str, t: dict, scan: str | None, opinions: dict, labels: dict)
         for s, tr in para
     ]
     spans = doubt_spans([s for s, _ in pairs], doubts, tips)
+    found_at = [
+        next((i for i, sp in enumerate(spans) if any(x[2] == tip for x in sp)), None)
+        for tip in tips
+    ]
+    tr_spans = doubt_spans([tr for _, tr in pairs], doubts, tips, key="target", prefer=found_at)
     src_html, tr_html, k = [], [], 0
     for para, verse in paragraphs:
         src_parts, tr_parts = [], []
@@ -161,7 +182,7 @@ def page_html(pid: str, t: dict, scan: str | None, opinions: dict, labels: dict)
             s_text, t_text = pairs[k]
             key = f"{pid}-{k}"
             src_parts.append(f'<span class="u" data-u="{key}">{marked(s_text, spans[k])}</span>')
-            tr_parts.append(f'<span class="u" data-u="{key}">{html.escape(t_text)}</span>')
+            tr_parts.append(f'<span class="u" data-u="{key}">{marked(t_text, tr_spans[k])}</span>')
             k += 1
         tag = "h2" if para[0][0].startswith("# ") else "p"
         cls = ' class="verse"' if verse else ""
@@ -196,7 +217,7 @@ def page_html(pid: str, t: dict, scan: str | None, opinions: dict, labels: dict)
     )
     return (
         f'<section class="page" id="{pid}"><header><span class="num">{label}</span>{scan_html}</header>'
-        f'<div class="src" lang="{labels["source_lang"]}">{"".join(src_html)}</div>'
+        f'<div class="src" lang="{labels["source_lang"]}" dir="{labels["source_dir"]}">{"".join(src_html)}</div>'
         f'<div class="tr" lang="{labels["target_lang"]}">{"".join(tr_html)}</div>{notes_html}</section>'
     )
 
@@ -221,6 +242,8 @@ main{max-width:1180px;margin:0 auto;padding:0 28px 120px}
 .scan summary{cursor:pointer;font:13px "Noto Sans","PT Sans",sans-serif;color:var(--muted)}
 .scan img{display:block;max-width:100%;margin:10px 0;border:1px solid var(--rule)}
 .src{color:#33403f;font-size:16px}
+.src[dir=rtl]{font:19px/1.9 "Vazirmatn","Noto Naskh Arabic","Noto Sans Arabic","DejaVu Sans",sans-serif}
+.src[dir=rtl] .verse{padding-left:0;padding-right:1.2em;border-left:0;border-right:2px solid var(--rule)}
 .src p,.tr p{margin:0 0 .75em}
 .verse{padding-left:1.2em;border-left:2px solid var(--rule)}
 h2{font-size:26px;margin:.2em 0 .5em}
@@ -281,6 +304,7 @@ def run(book, out: str | None = None, force: bool = False) -> Path:
         "note": book.label("note"),
         "source_lang": html.escape(book.ocr_lang[:2]),
         "target_lang": html.escape(book.target_lang),
+        "source_dir": book.source_dir,
     }
     sections, pairs, fine = [], 0, 0
     for f in files:
@@ -305,7 +329,7 @@ def run(book, out: str | None = None, force: bool = False) -> Path:
         f'<div class="top"><h1>{html.escape(title.get("heading", book.slug))}</h1>'
         f"{subtitle}{about}"
         f'<div class="legend"><span><i class="l1">наведите</i> на фразу — подсветится её пара</span>'
-        f'<span><i class="l2">пунктир</i> — слово, в переводе которого переводчик не уверен</span>'
+        f'<span><i class="l2">пунктир</i> — слово, в переводе которого переводчик не уверен; наведите, чтобы прочитать заметку</span>'
         f'<span><i class="l3">бледный пунктир</i> — сомнение снято по словарю</span></div></div>'
         f'<main>{"".join(sections)}</main><div id="tip"></div><script>{JS}</script></body></html>'
     )

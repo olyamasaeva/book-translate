@@ -27,6 +27,18 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--book", required=True)
     p.add_argument("pdf")
 
+    p = sub.add_parser("draft", help="черновик оригинала из текстового слоя PDF → draft/p-NNN.txt")
+    p.add_argument("--book", required=True)
+    p.add_argument("pdf")
+
+    p = sub.add_parser(
+        "pairs", help="перевод фраза к фразе: pairs/p-NNN.json → translation/p-NNN.json"
+    )
+    p.add_argument("--book", required=True)
+    p.add_argument(
+        "--force", action="store_true", help="перезаписать перевод, записанный не из пар"
+    )
+
     p = sub.add_parser("layout", help="блоки текста и маски фото по страницам (нужен scipy)")
     p.add_argument("--book", required=True)
     p.add_argument("--pages", help="p-007a,p-008b; без флага — все")
@@ -47,6 +59,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--book", required=True)
     p.add_argument("--out")
     p.add_argument("--force", action="store_true", help="перезаписать существующий файл")
+
+    p = sub.add_parser("plain", help="PDF только с переводом, обычным текстом")
+    p.add_argument("--book", required=True)
+    p.add_argument("--out")
+    p.add_argument("--force", action="store_true", help="перезаписать существующий PDF")
 
     p = sub.add_parser("check", help="проверка последней сборки inplace по итоговой вёрстке")
     p.add_argument("--book", required=True)
@@ -79,6 +96,18 @@ def dispatch(args: argparse.Namespace) -> None:
         print(
             f"страниц разложено: {len(pages.run(Path(args.pdf), book.pages, spreads=book.spreads, text_dir=book.pdftext))}"
         )
+    elif args.step == "draft":
+        from book_translate import draft
+
+        print(f"черновик страниц: {len(draft.run(book, Path(args.pdf)))}")
+    elif args.step == "pairs":
+        from book_translate import pairs
+
+        report = pairs.run(book, force=args.force)
+        for pid, problems in report.items():
+            for p in problems:
+                print(f"{pid}: {p}")
+        print(f"страниц с расхождениями: {len(report)}")
     elif args.step == "layout":
         from book_translate import layout
 
@@ -97,6 +126,10 @@ def dispatch(args: argparse.Namespace) -> None:
         from book_translate import reader
 
         reader.run(book, args.out, force=args.force)
+    elif args.step == "plain":
+        from book_translate import plain
+
+        plain.run(book, args.out, force=args.force)
     elif args.step == "check":
         from book_translate import check, inplace
 
