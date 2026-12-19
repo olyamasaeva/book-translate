@@ -2,7 +2,7 @@
 
 `review` пишет промпт в `<книга>/astra/prompt.md` и запускает `codex exec` во временной копии `translation/`
 и `pages/`: писать Codex может только в копию, книга остаётся нетронутой, даже если текст книги содержит
-указания модели. После прогона проверяется: копия перевода не изменилась (контрольные суммы до и после),
+указания модели. Читать Codex может любые файлы пользователя — это ограничение описано в README. После прогона проверяется: копия перевода не изменилась (контрольные суммы до и после),
 отчёты есть и с нужными заголовками. Принятые отчёты переносятся в `astra/`, вердикты по сомнениям — ещё и в
 `сомнения-astra.tsv` рядом с `book.yaml` (их показывает читалка, пока у сомнения нет `comment`). Отчёты
 непринятого прогона кладутся в `astra/не-принято/` и прежние отчёты не заменяют. Имя Astra остаётся в рабочих файлах, получателю его не видно.
@@ -95,11 +95,13 @@ def problems(workdir: Path, before: dict[str, str]) -> list[str]:
     review = workdir / REVIEW_DIR
     for name, header in ((DOUBTS_FILE, DOUBTS_HEADER), (REMARKS_FILE, REMARKS_HEADER)):
         path = review / name
-        if not path.exists():
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            out.append(f"{REVIEW_DIR}/{name}: не обычный файл")
+        elif not path.exists():
             out.append(f"нет {REVIEW_DIR}/{name}")
         elif path.read_text(encoding="utf-8").split("\n", 1)[0].strip() != header:
             out.append(f"{REVIEW_DIR}/{name}: заголовок не тот")
-    if not (review / SUMMARY_FILE).exists():
+    if review.joinpath(SUMMARY_FILE).is_symlink() or not review.joinpath(SUMMARY_FILE).is_file():
         out.append(f"нет {REVIEW_DIR}/{SUMMARY_FILE}")
     return out
 
@@ -123,26 +125,31 @@ def run(book, dry_run: bool = False, runner=subprocess.run) -> list[str]:
         before = checksums(box / "translation")
         log_path = tools.write_build_file(review, "codex.log", "")
         with log_path.open("w", encoding="utf-8") as log:
-            result = runner(
-                [
-                    "codex",
-                    "exec",
-                    "--skip-git-repo-check",
-                    "-s",
-                    "workspace-write",
-                    "-C",
-                    str(box),
-                    text,
-                ],
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=TIMEOUT_S,
-            )
+            try:
+                code = runner(
+                    [
+                        "codex",
+                        "exec",
+                        "--skip-git-repo-check",
+                        "-s",
+                        "workspace-write",
+                        "-C",
+                        str(box),
+                        text,
+                    ],
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=TIMEOUT_S,
+                ).returncode
+            except subprocess.TimeoutExpired:
+                code = None
         found = problems(box, before)
-        if result.returncode:
+        if code is None:
             found.insert(
-                0, f"codex завершился с кодом {result.returncode}, журнал — {REVIEW_DIR}/codex.log"
+                0, f"codex не уложился в {TIMEOUT_S // 3600} ч, журнал — {REVIEW_DIR}/codex.log"
             )
+        elif code:
+            found.insert(0, f"codex завершился с кодом {code}, журнал — {REVIEW_DIR}/codex.log")
         dest = review / FAILED_DIR if found else review
         for name in (DOUBTS_FILE, REMARKS_FILE, SUMMARY_FILE):
             src = box / REVIEW_DIR / name
@@ -152,6 +159,6 @@ def run(book, dry_run: bool = False, runner=subprocess.run) -> list[str]:
             found.append(f"отчёты этого прогона не приняты, лежат в {REVIEW_DIR}/{FAILED_DIR}/")
         else:
             tools.write_build_file(
-                workdir, DOUBTS_FILE, (review / DOUBTS_FILE).read_text(encoding="utf-8")
+                workdir, DOUBTS_FILE, (box / REVIEW_DIR / DOUBTS_FILE).read_text(encoding="utf-8")
             )
     return found

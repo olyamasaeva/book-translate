@@ -664,6 +664,34 @@ def test_pairs_replaces_symlinked_translation_instead_of_writing_through(tmp_pat
     assert not target.is_symlink() and '"b."' in target.read_text()
 
 
+def test_review_rejects_symlinked_report_and_keeps_timeout_reports(tmp_path):
+    from book_translate import review
+
+    book = _review_book(tmp_path)
+    (tmp_path / review.DOUBTS_FILE).write_text("старое")
+    secret = tmp_path / "secret.txt"
+    secret.write_text(review.DOUBTS_HEADER + "\nсекрет\n")
+
+    def linked(cmd, **kw):
+        r = _sandbox(cmd) / "astra"
+        (r / review.DOUBTS_FILE).symlink_to(secret)
+        (r / review.REMARKS_FILE).write_text(review.REMARKS_HEADER + "\n")
+        (r / review.SUMMARY_FILE).write_text("итог")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    found = review.run(book, runner=linked)
+    assert f"{review.REVIEW_DIR}/{review.DOUBTS_FILE}: не обычный файл" in found
+    assert (tmp_path / review.DOUBTS_FILE).read_text() == "старое"
+
+    def slow(cmd, **kw):
+        (_sandbox(cmd) / "astra" / review.SUMMARY_FILE).write_text("половина")
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    found = review.run(book, runner=slow)
+    assert found[0].startswith("codex не уложился")
+    assert (tmp_path / "astra" / review.FAILED_DIR / review.SUMMARY_FILE).read_text() == "половина"
+
+
 def test_plain_document_has_csp():
     from book_translate import plain
 

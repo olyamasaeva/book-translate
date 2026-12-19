@@ -132,7 +132,8 @@ with `retypeset_verse_paragraphs`.
 the page images, with a prompt built from the config; Codex cannot change the book. Accepted
 reports go to `astra/`: `сомнения-astra.tsv` (a verdict for each doubt), `замечания.tsv`
 (remarks with severity) and `итог.md`. A failed run (Codex error, missing report, changed
-copy) exits with code 1 and leaves its reports in `astra/не-принято/`. `--dry-run` only writes the prompt. Check each remark
+copy) exits with code 1 and leaves its reports in `astra/не-принято/`. Codex can still
+read the user's other files, so run `review` only on texts from trusted sources. `--dry-run` only writes the prompt. Check each remark
 against the page image before applying it: the second model is wrong too, for example when
 it misreads a letter on the scan.
 

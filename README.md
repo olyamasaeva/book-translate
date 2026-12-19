@@ -310,6 +310,11 @@ Translations and OCR output are treated as untrusted text:
   temp path.
 - Page ids (`p-012a`) and the book slug are validated, so they cannot become paths.
 
+`review` hands the translation to Codex CLI. Codex can write only to a temporary copy of the
+translation and the page images, but it can read any file your user account can read, and
+text inside the book could try to steer it. Run `review` only on texts from sources you
+trust, and don't run it in an account that holds secrets you would not show to the model.
+
 The book config is trusted, like a script. It names the programs that get executed
 (`chrome`, `tesseract`) and where PDFs are written, and its `title` is HTML. Read a
 config from someone else before running it.
