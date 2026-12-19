@@ -88,7 +88,8 @@ def run(book, force: bool = False) -> dict[str, list[str]]:
             raise FileExistsError(f"{target} записан не из пар; перезаписать — --force")
         out, problems = page(json.loads(f.read_text(encoding="utf-8")), book.source_digits)
         out["page"] = f.stem
-        target.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        target.unlink(missing_ok=True)
+        tools.write_build_file(dst_dir, target.name, json.dumps(out, ensure_ascii=False, indent=1))
         if problems:
             report[f.stem] = problems
     return report

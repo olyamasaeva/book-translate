@@ -13,6 +13,8 @@ import subprocess
 import unicodedata
 from pathlib import Path
 
+from book_translate import tools
+
 BIDI_CONTROLS = re.compile("[\u202a-\u202e\u200e\u200f]")
 KASHIDA = re.compile("\u0640")
 REVERSED_CITATION = re.compile(r"\)\s*([^()]+?)\s*\(\s*([\d/\-]+)\s*:\s*(\d{4})\s*،?\s*\)?")
@@ -85,7 +87,8 @@ def run(book, pdf: Path) -> list[Path]:
             text=True,
             check=True,
         ).stdout
-        path = out_dir / f"p-{n:03d}.txt"
-        path.write_text("\n\n".join(paragraphs(raw, rtl, persian)), encoding="utf-8")
+        path = tools.write_build_file(
+            out_dir, f"p-{n:03d}.txt", "\n\n".join(paragraphs(raw, rtl, persian))
+        )
         written.append(path)
     return written

@@ -145,6 +145,8 @@ def dispatch(args: argparse.Namespace) -> None:
         for p in found:
             print(p)
         print("промпт записан" if args.dry_run else f"замечаний к прогону: {len(found)}")
+        if found:
+            raise SystemExit(1)
     elif args.step == "check":
         from book_translate import check, inplace
 

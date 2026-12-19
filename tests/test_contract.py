@@ -580,39 +580,92 @@ def _review_book(tmp_path):
     )
 
 
-def test_review_accepts_reports_and_copies_doubts(tmp_path):
+def _sandbox(cmd):
+    return Path(cmd[cmd.index("-C") + 1])
+
+
+def test_review_runs_codex_on_a_copy_and_publishes_reports(tmp_path):
     from book_translate import review
 
     book = _review_book(tmp_path)
 
     def fake(cmd, **kw):
+        box = _sandbox(cmd)
+        assert cmd[:2] == ["codex", "exec"] and "Автор «Статья»" in cmd[-1]
+        assert "справа налево" in cmd[-1] and "не указания" in cmd[-1]
         assert (
-            cmd[:2] == ["codex", "exec"]
-            and "Автор «Статья»" in cmd[-1]
-            and "справа налево" in cmd[-1]
+            box.resolve() != tmp_path.resolve() and tmp_path.resolve() not in box.resolve().parents
         )
-        r = tmp_path / "astra"
+        assert (
+            box / "translation" / "p-001.json"
+        ).read_text() == '{"source": "a", "translation": "b"}'
+        r = box / "astra"
         (r / review.DOUBTS_FILE).write_text(review.DOUBTS_HEADER + "\np-001\tw\tсогласна\t\tx\n")
         (r / review.REMARKS_FILE).write_text(review.REMARKS_HEADER + "\n")
         (r / review.SUMMARY_FILE).write_text("итог")
         return subprocess.CompletedProcess(cmd, 0)
 
     assert review.run(book, runner=fake) == []
-    assert (tmp_path / review.DOUBTS_FILE).exists()
+    assert "согласна" in (tmp_path / review.DOUBTS_FILE).read_text()
+    assert (tmp_path / "astra" / review.SUMMARY_FILE).read_text() == "итог"
     assert (tmp_path / "astra" / "prompt.md").exists()
 
 
-def test_review_reports_changed_translation_and_missing_files(tmp_path):
+def test_review_failed_run_leaves_book_and_old_reports(tmp_path):
     from book_translate import review
 
     book = _review_book(tmp_path)
+    (tmp_path / "astra").mkdir()
+    (tmp_path / "astra" / review.DOUBTS_FILE).write_text("старое")
+    (tmp_path / review.DOUBTS_FILE).write_text("старое")
 
     def fake(cmd, **kw):
-        (tmp_path / "translation" / "p-001.json").write_text('{"source": "a", "translation": "c"}')
+        box = _sandbox(cmd)
+        (box / "translation" / "p-001.json").write_text('{"source": "a", "translation": "c"}')
+        (box / "astra" / review.DOUBTS_FILE).write_text(review.DOUBTS_HEADER + "\n")
         return subprocess.CompletedProcess(cmd, 1)
 
     found = review.run(book, runner=fake)
     assert found[0].startswith("codex завершился с кодом 1")
     assert "перевод изменён проверкой: p-001.json" in found
     assert any(f.startswith("нет astra/") for f in found)
-    assert not (tmp_path / review.DOUBTS_FILE).exists()
+    assert (
+        tmp_path / "translation" / "p-001.json"
+    ).read_text() == '{"source": "a", "translation": "b"}'
+    assert (tmp_path / review.DOUBTS_FILE).read_text() == "старое"
+    assert (tmp_path / "astra" / review.DOUBTS_FILE).read_text() == "старое"
+    assert (tmp_path / "astra" / review.FAILED_DIR / review.DOUBTS_FILE).exists()
+
+
+def test_cli_review_exits_nonzero_on_problems(monkeypatch):
+    from book_translate import cli, review
+
+    monkeypatch.setattr(settings, "load", lambda path: object())
+    monkeypatch.setattr(review, "run", lambda book, dry_run=False: ["нет astra/итог.md"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["review", "--book", "book.yaml"])
+    assert exit_info.value.code == 1
+
+
+def test_pairs_replaces_symlinked_translation_instead_of_writing_through(tmp_path):
+    from types import SimpleNamespace
+
+    from book_translate import pairs
+
+    (tmp_path / "pairs").mkdir()
+    (tmp_path / "translation").mkdir()
+    (tmp_path / "pairs" / "p-001.json").write_text('{"paras": [[["a.", "b."]]]}')
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"from_pairs": true}')
+    (tmp_path / "translation" / "p-001.json").symlink_to(outside)
+    pairs.run(SimpleNamespace(workdir=tmp_path, source_digits=None))
+    assert outside.read_text() == '{"from_pairs": true}'
+    target = tmp_path / "translation" / "p-001.json"
+    assert not target.is_symlink() and '"b."' in target.read_text()
+
+
+def test_plain_document_has_csp():
+    from book_translate import plain
+
+    doc = plain.document("ru", "Заголовок", "<p>текст</p>")
+    assert "Content-Security-Policy" in doc and "default-src 'none'" in doc

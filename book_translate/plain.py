@@ -69,6 +69,14 @@ def blocks(paras_by_page: list[tuple[str, list[str]]]) -> list[tuple[str, str]]:
     return [(b[0], b[1]) for b in out]
 
 
+def document(lang: str, title_html: str, body_html: str) -> str:
+    """HTML для печати: без скриптов, CSP запрещает сеть, файлы и любой скрипт."""
+    return (
+        f'<!doctype html><html lang="{html.escape(lang)}"><head><meta charset="utf-8">'
+        f"{tools.csp_meta('')}<style>{CSS}</style></head><body><h1>{title_html}</h1>{body_html}</body></html>"
+    )
+
+
 def run(book, out: str | None = None, force: bool = False) -> Path:
     workdir = Path(book.workdir)
     target = Path(out) if out else Path(book.out_plain)
@@ -114,10 +122,7 @@ def run(book, out: str | None = None, force: bool = False) -> Path:
     )
     heading = (book.title or {}).get("heading", book.slug)
     title = "<br>".join(html.escape(part) for part in heading.split("<br>"))
-    doc = (
-        f'<!doctype html><html lang="{html.escape(book.target_lang)}"><head><meta charset="utf-8">'
-        f"<style>{CSS}</style></head><body><h1>{title}</h1>{''.join(body)}{notes_html}</body></html>"
-    )
+    doc = document(book.target_lang, title, "".join(body) + notes_html)
     path = tools.write_build_file(Path(book.build), "plain.html", doc)
     result = tools.print_pdf(tools.find_chrome(book.chrome), path, target, force=force)
     print(
